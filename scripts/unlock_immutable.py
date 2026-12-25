@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""绕过被替换的 chattr/lsattr：通过内核 ioctl 直读并清除 FS_IMMUTABLE_FL。
+"""绕过被替换的 chattr/lsattr：通过内核 ioctl 直读并清除
+FS_IMMUTABLE_FL 与 FS_APPEND_FL（攻击者可同时设置 ia 双重保护）。
 
 默认 dry-run，仅打印真实标志位；确认后加 --apply 才写入。
 用法:
@@ -15,6 +16,8 @@ import sys
 FS_IOC_GETFLAGS = 0x80086601
 FS_IOC_SETFLAGS = 0x40086602
 FS_IMMUTABLE_FL = 0x00000010
+FS_APPEND_FL = 0x00000020
+CLEAR_MASK = FS_IMMUTABLE_FL | FS_APPEND_FL
 
 DEFAULT_PATHS = [
     "/etc/cron.hourly/0", "/usr/bin/passwd", "/usr/sbin/chpasswd",
@@ -53,11 +56,13 @@ def main():
         try:
             flags = get_flags(path)
             immutable = bool(flags & FS_IMMUTABLE_FL)
-            print(f"  {path}: flags=0x{flags:08x} immutable={immutable}")
-            if immutable and args.apply:
-                set_flags(path, flags & ~FS_IMMUTABLE_FL)
+            append = bool(flags & FS_APPEND_FL)
+            print(f"  {path}: flags=0x{flags:08x} immutable={immutable} append={append}")
+            if (flags & CLEAR_MASK) and args.apply:
+                set_flags(path, flags & ~CLEAR_MASK)
                 after = get_flags(path)
-                print(f"    UNLOCKED -> flags=0x{after:08x} immutable={bool(after & FS_IMMUTABLE_FL)}")
+                print(f"    UNLOCKED -> flags=0x{after:08x} "
+                      f"immutable={bool(after & FS_IMMUTABLE_FL)} append={bool(after & FS_APPEND_FL)}")
         except Exception as exc:
             print(f"  {path}: ERROR {type(exc).__name__}: {exc}")
     print("UNLOCK_DONE")

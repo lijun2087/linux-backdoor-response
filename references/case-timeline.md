@@ -42,6 +42,9 @@
 16. `/var/lib/node/` 独立 P2P 后门套件（6 文件，UPX 4.24 + Ed25519 命令密钥对 + 加密节点库 + 旧 PID）。
 17. 未归档的 `/root/malicious.ls.bak`（755，同恶意 BuildID）。
 
+### 12-25 全盘复核补充
+18. `/usr/bin/e2` 与 `/usr/bin/time-date`：干净 `chattr`/`lsattr` 的改名副本（同 SHA256、14,656 B、mtime 回填 2023-10-09、ctime 12-05 16:45:41、无包归属），前者带 `ia`（`0x80030`）；无引用，属静态残留。先取证落地本地校验，再经内核 `ioctl` 清除 `FS_IMMUTABLE_FL | FS_APPEND_FL` 后删除，并清理空的 `/usr/local/games` 目录。
+
 ## 三、处置阶段与结果
 
 | 阶段 | 动作 | 关键验证 |
@@ -52,6 +55,7 @@
 | 12-23 四轮 | 每轮先取证 SHA256 打包再清除：载荷库 + mfs sudo、9 IOC、系统盘 143 969 文件全盘扫描发现 P2P 后门 | 阴性项全零；业务 9422 正常 |
 | SSH 加固 | iptables 22 白名单 + fail2ban + 规则持久化，apt 不可达时离线 deb 安装 | `POST_HARDEN_VERIFY_OK` |
 | 证据落地 | 17 项取证传本地、相对路径哈希校验 OK、服务器侧 `/root/forensics` 删除 | `FORENSICS_GONE` |
+| 12-25 复核 | 系统盘 203,627 文件全盘扫描；取证落地并清除 2 处改名工具副本与空目录；复扫 203,625 文件 | 恶意特征维度全零；`FORENSICS_TMP_GONE`；9422 业务正常 |
 
 ## 四、漏检教训（固化为规则的原因）
 

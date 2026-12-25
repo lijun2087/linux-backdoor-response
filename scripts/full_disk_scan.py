@@ -9,8 +9,11 @@
 CrackMapExec 凭据格式、IP:22 目标清单、异常私钥、ctime 新增、启动项、dpkg -V。
 """
 import argparse
+import collections
+import fcntl
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -20,6 +23,16 @@ DEFAULT_EXCLUDE = (
     "/var/lib/apt", "/var/lib/dpkg", "/usr/share/doc",
 )
 BAD_BUILDIDS = {"a5bdb209387e06cba305d4d5db76c52b7cb6ea26"}
+FS_IOC_GETFLAGS = 0x80086601
+FS_IMMUTABLE_FL = 0x00000010
+FS_APPEND_FL = 0x00000020
+# 合法但通常不在 dpkg -L 清单中的孤儿 ELF 前缀（降噪基线）
+LEGIT_ORPHAN_PREFIX = (
+    "/usr/lib/modules/", "/boot/grub/", "/usr/lib/firmware/",
+    "/usr/lib/systemd/", "/usr/lib/brltty/", "/usr/lib/udev/",
+    "/usr/lib/cups/", "/usr/lib/klibc", "/usr/lib/netplan/",
+    "/etc/alternatives/", "/usr/share/", "/root/mfs-",
+)
 GCONV_MARKERS = (b"main.wirte_gconv_module", b"SHELL=/fake/shell")
 CME_RE = re.compile(rb"->\s+\S+\s+\S+\s+\S+:\d+\s*\|")
 IP22_RE = re.compile(rb"^\d{1,3}(?:\.\d{1,3}){3}:22\s*$", re.M)
@@ -61,6 +74,19 @@ def full_bytes(path, limit=4 * 1024 * 1024):
         return b""
 
 
+def file_flags(path):
+    """直读内核文件属性，返回 (immutable, append)；不依赖可能已被替换的 lsattr。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            flags = struct.unpack("I", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("I", 0)))[0]
+        finally:
+            os.close(fd)
+        return bool(flags & FS_IMMUTABLE_FL), bool(flags & FS_APPEND_FL)
+    except Exception:
+        return False, False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="/")
@@ -90,6 +116,9 @@ def main():
             "orphan_elf": [], "bad_buildid": [], "upx": [], "gconv": [],
             "cme": [], "ip22_list": [], "privkey": [], "recent_ctime": [],
         }
+        orphan_dirs = collections.Counter()
+        odd_orphan = []
+        protected_orphan = []
         total = 0
         start = time.time()
 
@@ -111,7 +140,24 @@ def main():
                 if st.st_ctime >= cutoff:
                     findings["recent_ctime"].append((st.st_ctime, st.st_size, p, "ELF" if is_elf else "-"))
                 if is_elf and p not in pkg_files:
-                    findings["orphan_elf"].append((st.st_ctime, st.st_size, p))
+                    st_orphan = (st.st_ctime, st.st_size, p)
+                    findings["orphan_elf"].append(st_orphan)
+                    parts = p.split("/")
+                    orphan_dirs["/".join(parts[:4])] += 1
+                    imm, app = file_flags(p)
+                    if imm or app:
+                        protected_orphan.append((st.st_ctime, st.st_size, p,
+                                                 "IMMUTABLE" if imm else "-",
+                                                 "APPEND" if app else "-"))
+                    if not p.startswith(LEGIT_ORPHAN_PREFIX) and p not in (
+                        "/usr/bin/ls", "/usr/bin/chattr", "/usr/bin/lsattr",
+                        "/usr/bin/passwd", "/usr/sbin/chpasswd", "/usr/sbin/rmmod",
+                        "/usr/sbin/debugfs", "/usr/sbin/shutdown",
+                        "/usr/sbin/iptables-save", "/usr/sbin/fsck.cramfs",
+                        "/usr/sbin/apparmor_parser", "/usr/lib/cpp",
+                        "/usr/local/mfs/sbin/mfschunkserver",
+                    ):
+                        odd_orphan.append(st_orphan)
                 if b"BuildID[sha1]=a5bdb209" in head or any(b in head for b in
                                                             [b"a5bdb209387e06cba305d4d5db76c52b7cb6ea26"]):
                     findings["bad_buildid"].append((st.st_ctime, st.st_size, p))
@@ -135,6 +181,17 @@ def main():
             for r in rows[:args.top_n]:
                 ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[0]))
                 print(f"  {ts} {r[1]:>10} {r[2]}" + (f" {r[3]}" if len(r) > 3 else ""))
+
+        print("\n===== ORPHAN_ELF_TOP_DIRS =====")
+        for k, v in orphan_dirs.most_common(20):
+            print(f"  {v:>6} {k}")
+        print("\n===== ORPHAN_ELF_UNEXPECTED (%d, top %d) =====" % (len(odd_orphan), args.top_n))
+        for r in sorted(odd_orphan, key=lambda x: x[0], reverse=True)[:args.top_n]:
+            print("  %s %10d %s" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[0])), r[1], r[2]))
+        print("\n===== PROTECTED_ORPHAN_ELF (%d) =====" % len(protected_orphan))
+        for r in sorted(protected_orphan, key=lambda x: x[0], reverse=True)[:args.top_n]:
+            print("  %s %10d %s %s %s" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[0])),
+                                          r[1], r[2], r[3], r[4]))
 
         print("\n===== STARTUP =====")
         for p in ["/etc/rc.local", "/etc/ld.so.preload", "/etc/profile", "/etc/bash.bashrc",

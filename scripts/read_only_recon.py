@@ -21,6 +21,7 @@ import time
 
 FS_IOC_GETFLAGS = 0x80086601
 FS_IMMUTABLE_FL = 0x00000010
+FS_APPEND_FL = 0x00000020
 
 KEY_FILES = [
     "/usr/bin/passwd", "/usr/sbin/chpasswd", "/usr/sbin/chgpasswd",
@@ -69,7 +70,12 @@ def immutable_flags(path):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         flags = struct.unpack("I", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("I", 0)))[0]
         os.close(fd)
-        return "IMMUTABLE" if flags & FS_IMMUTABLE_FL else "normal"
+        marks = []
+        if flags & FS_IMMUTABLE_FL:
+            marks.append("IMMUTABLE")
+        if flags & FS_APPEND_FL:
+            marks.append("APPEND")
+        return "|".join(marks) if marks else "normal"
     except FileNotFoundError:
         return "absent"
     except Exception as exc:

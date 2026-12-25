@@ -37,6 +37,7 @@
 - `/usr/bin/passwd`、`/usr/sbin/chpasswd`：UPX 加壳恶意版，窃取密码并在被调用时重建 cron 后门；mtime 与 ctime 需交叉比对。
 - `/bin/ls`：篡改版（`dpkg -V` md5 不符）。
 - `/bin/chattr`、`/bin/lsattr`：73/282 字节假脚本，隐藏真实文件属性；绕过方式见 `scripts/unlock_immutable.py`。
+- **改名保留的干净副本（12-25 复核发现）**：`/usr/bin/e2`（与干净 `/usr/bin/chattr` 同 SHA256 `ca08fc4013496715070d951ab4be99a611ec6bacdd69d99cb8fbba7e4ffd70d2`）与 `/usr/bin/time-date`（与干净 `/usr/bin/lsattr` 同 SHA256 `59fd19af16a448899335406cb5479757f580438075aaaaa580d942fe964f7cf6`），均 14,656 B、ELF PIE、动态链接 `libe2p.so.2`、mtime 回填 2023-10-09、ctime 12-05 16:45:41、无 dpkg 归属；`/usr/bin/e2` 带 `ia`（flags `0x80030`，IMMUTABLE + APPEND）。攻击者保留可用副本以在假工具掩护下操作文件属性，属静态残留，须取证后清除。对应规则 D15。
 
 ## 二、取证与证据落地规范
 
@@ -52,5 +53,7 @@
 - 先 `lsblk` / `df -h` 确认真实数据盘挂载点；不要假设路径（本案例无 `/data/mfs`，MooseFS 数据在 `/1`，160 T ext4）。
 - 排除 `/1`、`/proc`、`/sys`、`/dev`、`/run`、`/snap`、`/var/cache`、`/var/lib/apt`、`/var/lib/dpkg`、`/usr/share/doc` 后，系统盘 439 G、143,969 文件单次遍历约 58.7 s。
 - 用 `dpkg-query -W -f='${Package}\n'` 获取包列表，再 `dpkg-query -L <所有包>` 汇总包归属文件集合；注意格式串转义，曾有解析错误导致 `owned_files=0` 全盘误标。
-- 阴性基线：`dpkg -V` 仅 `??5?????? c /etc/vim/vimrc.tiny` 一项无害配置差异；系统正常私钥（`/etc/ssh/ssh_host_*`、`ssl-cert-snakeoil.key`、`/var/lib/fwupd/pki/secret.key`）不应误报。
-- 正常高负载/进程误报排除：`tracker-miner-fs-3`（GNOME 索引）、`update-notifier`、`[watchdogd]` 内核线程、`mfschunkserver` 业务、`octave-cli` 科研计算。
+- 阴性基线：`dpkg -V` 仅 `??5?????? c /etc/vim/vimrc.tiny` 一项无害 conffile 差异（`c` 为配置差异，非二进制篡改）；系统正常私钥（`/etc/ssh/ssh_host_*`、`ssl-cert-snakeoil.key`、`/var/lib/fwupd/pki/secret.key`）不应误报。
+- **非包归属 ELF 降噪基线**：单次全盘可得上万条 `orphan_elf`，绝大多数为合法来源。12-25 实测 14,000 条中内核模块 `/usr/lib/modules` 占 12,958，其余为 GRUB EFI、firmware、systemd、brltty、udev、MooseFS 源码目录等。须按目录归类并重点核查"目录之外的异常项 + 带 immutable/append 属性的非包归属 ELF"（`scripts/full_disk_scan.py` 已输出 `ORPHAN_ELF_TOP_DIRS`、`ORPHAN_ELF_UNEXPECTED`、`PROTECTED_ORPHAN_ELF` 三节）。
+- **取证暂存不留服务器**：临时打包目录（如 `/root/forensics_tmp_*`）传回本地并校验哈希后，须删除并复验 `FORENSICS_TMP_GONE`，再执行清除。
+- 正常高负载/进程误报排除：`tracker-miner-fs-3`（GNOME 索引）、`update-notifier`、`[watchdogd]` 内核线程、`mfschunkserver` 业务、`octave-cli` 科研计算、`snapd` 对外 `185.125.190.*:443` 连接。

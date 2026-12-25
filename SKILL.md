@@ -6,6 +6,8 @@ agent_created: true
 
 # Linux 后门分层发现与处置
 
+**代码仓库：** https://github.com/lijun2087/linux-backdoor-response
+
 ## 概述
 
 本技能把一次真实 root 级入侵（Ubuntu 22.04 受害主机 + RHEL 7.4 跳板 + Ubuntu 22.04 关联主机）的完整处置固化为可复用流程。核心立场：**不把用户态系统工具输出与文件 mtime 当作可信前提**，以五层冗余持久化模型组织发现，以拓扑序切断重建边，以全盘扫描闭合分母，以只读取证与哈希校验保证证据可追溯。
@@ -22,7 +24,7 @@ agent_created: true
 
 1. **先只读、后取证、再删除**。每轮清除前必须打包取证并计算 SHA256；任何删除、密码轮换、防火墙变更均需用户明确授权。
 2. **取证包不含/不传播明文口令与私钥**。含凭据的归档设权限 600，传至本地受控存储后清空服务器侧归档目录，避免二次泄露。
-3. **校验清单使用相对路径**。`SHA256SUMS` 中若写服务器绝对路径，传输到本地后 `sha256sum -c` 会失败；转换路径后再校验。
+3. **校验清单使用相对路径**。本地取证包使用相对路径 `SHA256SUMS`；临时打包目录（如 `/root/forensics_tmp_*`）传回本地并校验后须删除并复验，不留服务器侧证据副本。
 4. **排除超大业务数据盘后再全盘扫描**。单遍历 439 G 系统盘约 59 s；若误入 160 T MooseFS 数据盘会超时。先查 `lsblk`/`df -h` 确认真实挂载点（不要假设 `/data/mfs` 存在）。
 5. **区分"活跃复发"与"静态残留"**。无进程/cron/systemd/脚本引用但被 EDR 扫描告警的目录属静态残留，不能仅凭告警计数判定 $R_W$。
 6. **不臆造证据、不补填实验数值**。未覆盖的权限盲区（如普通用户无 sudo）须在报告中明示。
@@ -69,8 +71,8 @@ agent_created: true
 
 1. `systemctl stop && mask <恶意服务>` 断自启动。
 2. 按 `/proc/<pid>/exe` 终止恶意进程，确认无 deleted exe 与异常外联。
-3. 用 `scripts/unlock_immutable.py --apply` 通过内核 `ioctl` 直读并清除 `FS_IMMUTABLE_FL`，绕过假 `chattr`/`lsattr`。
-4. 从 `.orig` 备份、`dpkg -V` 校验或 snap 基础镜像恢复 `passwd`/`chpasswd`/`ls`/`chattr`/`lsattr`，验证 `dpkg -V` 无篡改。
+3. 用 `scripts/unlock_immutable.py --apply` 通过内核 `ioctl` 直读并清除 `FS_IMMUTABLE_FL` 与 `FS_APPEND_FL`（攻击者可设 `ia` 双重保护，如 flags `0x80030`），绕过假 `chattr`/`lsattr`。
+4. 从 `.orig` 备份、`dpkg -V` 校验或 snap 基础镜像恢复 `passwd`/`chpasswd`/`ls`/`chattr`/`lsattr`，验证 `dpkg -V` 无篡改（注意 `c` 为 conffile 配置差异，不等于二进制被替换）。
 5. 删除恶意文件、cron、公钥、sudoers 后，观察是否复活；若复活则回到第 4 步找重建源，勿盲目怀疑 rootkit。
 6. 用干净工具轮换受影响凭据并实测登录；轮换后再查回环登录。
 
@@ -78,7 +80,7 @@ agent_created: true
 
 按 `references/ioc-and-forensics.md` 的 IOC 清单与 `scripts/full_disk_scan.py` 执行系统盘单次遍历。检测维度：dpkg 包归属比对、恶意 BuildID、UPX 壳、gconv 后门字符串、CrackMapExec 凭据格式、`IP:22` 目标清单、异常私钥、12-01 以来 ctime、启动项与 `dpkg -V`。每轮发现先取证后清除，直至阴性项全零。
 
-**固定检查三件套**：ctime 排序 + BuildID/UPX 特征 + 包归属外可执行文件清单。不要只按 mtime 过滤或只查经验目录。
+**固定检查三件套**：ctime 排序 + BuildID/UPX 特征 + 包归属外可执行文件清单。对 `orphan_elf` 须做目录归类降噪（内核模块、firmware、systemd 等合法来源可占上万条），并重点核查"目录之外的异常项"与"带 immutable/append 属性的非包归属 ELF"；把干净的 `chattr`/`lsattr` 改名副本（与关键工具同 SHA256、ctime 落在入侵窗口）纳入 D15，不要因其内容合法而漏检。
 
 ### 阶段 6：SSH 加固与证据落地
 
@@ -88,23 +90,26 @@ agent_created: true
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/read_only_recon.py` | 只读侦察：进程、外联、cron、systemd、密钥、sudoers、包校验、immutable、回环登录、ctime 异常 |
-| `scripts/unlock_immutable.py` | 内核 `ioctl` 直读/清除 `FS_IMMUTABLE_FL`，绕过假 `chattr` |
-| `scripts/full_disk_scan.py` | 排除大业务盘后的系统盘单次遍历与多维 IOC 检测 |
+| `scripts/read_only_recon.py` | 只读侦察：进程、外联、cron、systemd、密钥、sudoers、包校验、immutable/append、回环登录、ctime 异常 |
+| `scripts/unlock_immutable.py` | 内核 `ioctl` 直读/清除 `FS_IMMUTABLE_FL \| FS_APPEND_FL`，绕过假 `chattr` |
+| `scripts/full_disk_scan.py` | 排除大业务盘后的系统盘单次遍历、多维 IOC 检测、孤儿 ELF 目录归类与受保护孤儿 ELF 输出 |
 | `scripts/hash_evidence.py` | 取证打包、相对路径 SHA256SUMS 生成与本地校验 |
 | `scripts/harden_ssh.py` | SSH 白名单、fail2ban、持久化、临时放行与撤销 |
 
 ## 参考文档索引
 
-- `references/detection-rules.md`：五层持久化模型、D1—D14 检测规则、重建图拓扑序、清除有效性判据 $C$ / $E_W$。
+- `references/detection-rules.md`：五层持久化模型、D1—D15 检测规则、重建图拓扑序、清除有效性判据 $C$ / $E_W$。
 - `references/ioc-and-forensics.md`：本案例家族特征（BuildID `a5bdb209…`、gconv、P2P 套件、mtime 回填）、取证与证据落地规范。
 - `references/hardening-and-decision.md`：SSH 白名单/fail2ban/离线 deb、回滚、原地清理与重装决策边界。
 - `references/case-timeline.md`：246 案例脱敏时间线与问题—处置总账，作为研判参照。
 
 ## 常见误判与对策
 
-- `chattr -i` 无效 → 检查假 `chattr`/`lsattr`，改用内核 `ioctl`。
+- `chattr -i` 无效 → 检查假 `chattr`/`lsattr`，改用内核 `ioctl`；若 flags 含 `a`（APPEND），须同时清除 `FS_APPEND_FL`。
 - 删除 cron 后复活 → 检查被替换的 `passwd`/`chpasswd` 调用链，而非先怀疑内核 rootkit。
+- 干净系统工具出现在异常路径（如 `/usr/bin/e2`、`/usr/bin/time-date`）→ 与关键工具比对 SHA256、看 ctime 与文件属性，可能是改名保留的副本（D15），不可按内容合法直接放行。
+- `orphan_elf` 上万条 → 多为内核模块、firmware、systemd 等合法来源，按目录归类后只查异常目录与受保护项。
+- `dpkg -V` 出现 `c` 标志 → conffile 配置差异，不等于二进制被替换。
 - `uname -r` 与 `uname -a` 不一致 → 先做 `dpkg -V`，本案例为用户态工具链劫持，非内核态。
 - `paramiko` 认证失败 → 用系统 `ssh -v` 复核主机指纹与密钥加载方式。
 - EDR 持续告警但无进程 → 静态残留，取证清除即可，勿误报活跃复发。
